@@ -1,0 +1,12 @@
+#!/bin/sh
+# start luwm
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp/run-$(id -u)}"
+e=${XDG_CONFIG_HOME:-$HOME/.config}/luwm/env
+[ -f "$e" ] && { set -a; . "$e"; set +a; }
+mkdir -p "$XDG_RUNTIME_DIR" && chmod 700 "$XDG_RUNTIME_DIR" || exit 1
+setwall
+t=$(tty)
+case $t in
+/dev/tty[0-9]*|/dev/ttyE*|/dev/ttyv*) exec hmc-launch -t "$t" -- luwm "$@" ;;
+*) exec hmc-launch -- luwm "$@" ;;
+esac

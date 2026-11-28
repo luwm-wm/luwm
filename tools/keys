@@ -1,0 +1,7 @@
+#!/bin/sh
+# super+key runs this
+# copy to ~/.config/luwm/keys
+case $1 in
+p) snap "$HOME/snap-$(date +%Y%m%d-%H%M%S).png" ;;
+w) exec ${BROWSER:-netsurf} ;;
+esac
