@@ -6,15 +6,21 @@ luwm (low usage window manager) is a lightweight floating Wayland compositor bui
 
 ## install
 
-install git, make, a C compiler, wayland, wayland-protocols, libinput, libxkbcommon, libdrm, pixman, fontconfig, freetype and zlib with your package manager, then build [wld](https://github.com/michaelforney/wld), [hmc](https://github.com/hmc-lib/hmc) and luwm:
+```sh
+curl -fsSL https://raw.githubusercontent.com/luwm-wm/luwm/master/install.sh | sh
+```
+
+or by hand, after installing wayland, wayland-protocols, libinput, libxkbcommon, libdrm, pixman, fontconfig, freetype and zlib:
 
 ```sh
+git clone https://github.com/michaelforney/wld
 git clone https://github.com/hmc-lib/hmc
 git clone https://github.com/luwm-wm/luwm
-cd hmc && make ENABLE_XWAYLAND=0 && sudo make install && cd ..
+cd wld && make PREFIX=/usr ENABLE_INTEL=0 ENABLE_NOUVEAU=0 && sudo make PREFIX=/usr ENABLE_INTEL=0 ENABLE_NOUVEAU=0 install && cd ..
+cd hmc && make PREFIX=/usr ENABLE_XWAYLAND=0 && sudo make PREFIX=/usr ENABLE_XWAYLAND=0 install && cd ..
 cd luwm && make && sudo make install
 cc -Os -o png tools/png.c -lz
-sudo install -m755 png tools/startw tools/setwall tools/snap /usr/local/bin
+sudo install -m755 png tools/startw tools/setwall tools/snap /usr/bin
 ```
 
 run `startw` from a tty.
