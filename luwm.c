@@ -22,8 +22,8 @@
 typedef union { const char *s; int i; } A;
 typedef struct { unsigned m, k; void (*f)(A); A a; } K;
 typedef struct { struct hmc_screen *s; int ws; } S;
-typedef struct { struct hmc_window *w; S *s; int ws, fs; struct hmc_rectangle g; } C;
-static void run(A), end(A), quit(A), show(A), mv(A), cyc(A), fs(A);
+typedef struct { struct hmc_window *w; S *s; int ws, fs, t, fl; struct hmc_rectangle g, f; } C;
+static void run(A), end(A), quit(A), show(A), mv(A), cyc(A), fs(A), tile(A);
 /* config */
 #define MOD HMC_MOD_LOGO
 #define SH HMC_MOD_SHIFT
@@ -37,6 +37,7 @@ static const K keys[] = {
 	{MOD, XKB_KEY_Tab,    cyc, {.i = 1}},  /* bottom up */
 	{MOD, XKB_KEY_grave,  cyc, {.i = -1}}, /* top down */
 	{MOD, XKB_KEY_f,      fs,  {0}},
+	{MOD, XKB_KEY_space,  tile, {0}}, /* tile or float */
 	W(XKB_KEY_1, 0), W(XKB_KEY_2, 1), W(XKB_KEY_3, 2), W(XKB_KEY_4, 3),
 };
 #define N(a) (int)(sizeof a / sizeof *a)
@@ -83,7 +84,40 @@ static C *under(void) {
 	}
 	return 0;
 }
-static void back(C *c) { if (c) put(c, 0), focus(hv = top()); }
+/* tiling: top of the stack is the master, the rest split the right side */
+static int tl(C *c, S *s) { return c->s == s && vis(c) && !c->fs && !c->fl; }
+static void arrange(S *s) {
+	struct hmc_rectangle *u = &s->s->usable_geometry, g;
+	int k = 0, b = BW;
+	for (int i = 0; i < n; i++) k += tl(cl[i], s);
+	int mw = k > 1 ? (int)u->width * 11 / 20 : (int)u->width;
+	C *p = 0;
+	for (int f = 0; f < 2; f++) /* tiled first, then floating above them */
+	for (int i = 0; i < n; i++) { /* bottom up, mode changes raise */
+		C *c = cl[i];
+		if (c->s != s || !vis(c) || c->fs || (!c->fl) == f) continue;
+		if (c->fl) {
+			if (c->t) c->t = 0, hmc_window_set_stacked(c->w), hmc_window_set_geometry(c->w, &c->f);
+			else if (p) {
+				g = IN(c)->view->base.geometry;
+				wl_list_remove(&L(c)), wl_list_insert(L(p).prev, &L(c)), hmc_window_set_geometry(c->w, &g);
+			}
+			p = c;
+			continue;
+		}
+		int j = 0;
+		for (int x = i + 1; x < n; x++) j += tl(cl[x], s);
+		if (!c->t && (c->t = 1) && IN(c)->view->base.geometry.width) c->f = IN(c)->view->base.geometry;
+		if (!j) g = (struct hmc_rectangle){u->x + b, u->y + b, mw - 2 * b, u->height - 2 * b};
+		else {
+			int h = (int)u->height / (k - 1), y = u->y + (j - 1) * h;
+			if (j == k - 1) h = u->y + (int)u->height - y;
+			g = (struct hmc_rectangle){u->x + mw + b, y + b, u->width - mw - 2 * b, h - 2 * b};
+		}
+		hmc_window_set_tiled(c->w), hmc_window_set_geometry(c->w, &g), p = c;
+	}
+}
+static void back(C *c) { if (c) put(c, 0), arrange(c->s), focus(hv = top()); }
 
 static unsigned ev(const char *v, unsigned d, int b) { const char *s = getenv(v); return s && *s ? strtoul(s + (*s == '#'), 0, b) : d; }
 static void run(A a) { if (!fork()) setsid(), execl("/bin/sh", "sh", "-c", a.s, (char *)0), _exit(1); }
@@ -93,13 +127,13 @@ static void show(A a) {
 	scr->ws = a.i;
 	for (int i = 0; i < n; i++)
 		if (cl[i]->s == scr) (vis(cl[i]) ? hmc_window_show : hmc_window_hide)(cl[i]->w);
-	focus(top());
+	arrange(scr), focus(top());
 }
-static void mv(A a) { if (fc && fc->ws != a.i) fc->ws = a.i, hmc_window_hide(fc->w), focus(top()); }
+static void mv(A a) { if (fc && fc->ws != a.i) fc->ws = a.i, hmc_window_hide(fc->w), arrange(scr), focus(top()); }
 static void cyc(A a) {
 	if (a.i < 0) { back(fc); return; }
 	for (int i = 0; i < n; i++)
-		if (cl[i]->s == scr && vis(cl[i])) { C *c = cl[i]; put(c, 1), focus(c); return; }
+		if (cl[i]->s == scr && vis(cl[i])) { C *c = cl[i]; put(c, 1), arrange(scr), focus(c); return; }
 }
 static void fs(A a) {
 	C *c = fc;
@@ -112,8 +146,9 @@ static void fs(A a) {
 		hmc_window_set_stacked(c->w);
 		hmc_window_set_geometry(c->w, &c->g);
 	}
-	put(c, 1), focus(c);
+	put(c, 1), arrange(c->s), focus(c);
 }
+static void tile(A a) { if (fc && !fc->fs) fc->fl ^= 1, put(fc, 1), arrange(scr), focus(fc); }
 static void key(void *d, uint32_t t, uint32_t v, uint32_t st) {
 	const K *k = d;
 	if (st == WL_KEYBOARD_KEY_STATE_PRESSED) k->f(k->a);
@@ -122,7 +157,7 @@ static void drag(void *d, uint32_t t, uint32_t b, uint32_t st) {
 	if (!st) {
 		if (dc) hmc_window_end_move(dc->w), hmc_window_end_resize(dc->w);
 		dc = 0;
-	} else if ((dc = under()) && !dc->fs) {
+	} else if ((dc = under()) && !dc->fs && !dc->t) {
 		put(dc, 1), focus(dc);
 		if (b == BTN_LEFT) hmc_window_begin_move(dc->w);
 		else hmc_window_begin_resize(dc->w, HMC_WINDOW_EDGE_AUTO);
@@ -136,12 +171,14 @@ static void ub(void *d, uint32_t t, uint32_t v, uint32_t st) { /* user keys scri
 static void flip(void *d, uint32_t t, uint32_t b, uint32_t st) { C *c; if (st && (c = under())) back(c); }
 static void gone(void *d) {
 	C *c = d;
+	S *s = c->s;
 	int i = at(c);
 	memmove(cl + i, cl + i + 1, (--n - i) * sizeof *cl);
 	if (hv == c) hv = 0;
 	if (dc == c) dc = 0;
 	if (fc == c) fc = 0, focus(top());
 	free(c);
+	arrange(s);
 }
 static void enter(void *d) { if ((hv = d) != dc && vis(hv)) focus(hv); }
 static const struct hmc_window_handler wh = {.destroy = gone, .entered = enter};
@@ -159,11 +196,13 @@ static void newwin(struct hmc_window *w) {
 	if (n == cap) { C **t = realloc(cl, (cap + 16) * sizeof *t); if (!t) { free(c); return; } cl = t, cap += 16; }
 	struct hmc_rectangle *u = &scr->s->usable_geometry;
 	struct hmc_rectangle g = {u->x + u->width / 5, u->y + u->height / 5, u->width * 3 / 5, u->height * 3 / 5};
-	c->w = w, c->s = scr, c->ws = scr->ws;
+	c->w = w, c->s = scr, c->ws = scr->ws, c->f = g, c->fl = 1;
+	for (int i = 0; i < n; i++) if (tl(cl[i], scr)) c->fl = 0; /* join the tiling */
 	hmc_window_set_handler(w, &wh, c);
 	hmc_window_set_stacked(w);
 	hmc_window_set_geometry(w, &g);
 	cl[n++] = c;
+	arrange(scr);
 	hmc_window_show(w);
 	focus(c);
 }
