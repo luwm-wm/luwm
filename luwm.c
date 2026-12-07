@@ -193,8 +193,9 @@ static const struct hmc_manager mgr = {.new_screen = newscr, .new_window = newwi
 /*
  * Lua config
  *
- * luwm runs ~/.config/luwm/config.lua at startup and on luwm.reload().
- * On first start it copies the default from SHARE/config.lua.
+ * luwm runs ~/.config/luwm/config.lua at startup, whenever the file is
+ * saved, and on luwm.reload(). On first start it copies the default
+ * from SHARE/config.lua.
  * A broken config on reload keeps the old one running; a broken config
  * at startup falls back to the keys in fallback_config below.
  */
@@ -219,6 +220,8 @@ static int nkeybinds;
 static struct bound *bound;
 static int started; /* autostart only runs on the first load */
 static char config_path[512];
+static struct timespec config_mtime;
+static struct wl_event_source *config_timer;
 
 /* used when config.lua is missing or broken at startup */
 static const char fallback_config[] =
@@ -439,6 +442,26 @@ static void load_config(void)
 	started = 1;
 }
 
+/* reload when config.lua changes; polling works the same on linux and the bsds */
+static int config_changed(struct timespec *t)
+{
+	struct stat st;
+	if (stat(config_path, &st))
+		return 0;
+	if (st.st_mtim.tv_sec == t->tv_sec && st.st_mtim.tv_nsec == t->tv_nsec)
+		return 0;
+	*t = st.st_mtim;
+	return 1;
+}
+
+static int watch_config(void *data)
+{
+	if (config_changed(&config_mtime))
+		load_config();
+	wl_event_source_timer_update(config_timer, 1000);
+	return 0;
+}
+
 /* find config.lua, copying the default there if it does not exist */
 static void find_config(void)
 {
@@ -483,7 +506,11 @@ int main(void) {
 	setenv("WAYLAND_DISPLAY", s, 1);
 	if (!hmc_initialize(dpy, 0, &mgr)) return 1;
 	find_config();
+	config_changed(&config_mtime);
 	load_config();
+	config_timer = wl_event_loop_add_timer(wl_display_get_event_loop(dpy), watch_config, NULL);
+	if (config_timer)
+		wl_event_source_timer_update(config_timer, 1000);
 	wl_display_run(dpy);
 	hmc_finalize(), wl_display_destroy(dpy);
 }

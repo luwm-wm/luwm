@@ -1,5 +1,5 @@
 -- luwm config
--- reload: super+shift+r. on error the previous config stays active.
+-- reload: on save or super+shift+r. on error the previous config stays active.
 
 luwm.border = 3
 luwm.focus = "#9aa0bf"
