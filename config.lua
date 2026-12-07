@@ -25,5 +25,9 @@ for i = 1, 4 do
 	luwm.key("super+shift+" .. i, function() luwm.send(i) end)
 end
 
+luwm.key("XF86AudioRaiseVolume", luwm.spawn("amixer -q set Master 5%+ unmute"))
+luwm.key("XF86AudioLowerVolume", luwm.spawn("amixer -q set Master 5%-"))
+luwm.key("XF86AudioMute", luwm.spawn("amixer -q set Master toggle"))
+
 -- your own keys, for example
 -- luwm.key("super+w", luwm.spawn("firefox"))
