@@ -195,7 +195,8 @@ static const struct hmc_manager mgr = {.new_screen = newscr, .new_window = newwi
  *
  * luwm runs ~/.config/luwm/config.lua at startup and on luwm.reload().
  * On first start it copies the default from SHARE/config.lua.
- * A broken config on reload keeps the old one running.
+ * A broken config on reload keeps the old one running; a broken config
+ * at startup falls back to the keys in fallback_config below.
  */
 
 struct keybind {
@@ -218,6 +219,14 @@ static int nkeybinds;
 static struct bound *bound;
 static int started; /* autostart only runs on the first load */
 static char config_path[512];
+
+/* used when config.lua is missing or broken at startup */
+static const char fallback_config[] =
+	"luwm.key('super+Return', luwm.spawn('havoc || foot'))\n"
+	"luwm.key('super+d', luwm.spawn('dmenu_run'))\n"
+	"luwm.key('super+q', luwm.close)\n"
+	"luwm.key('super+shift+r', luwm.reload)\n"
+	"luwm.key('super+shift+q', luwm.quit)\n";
 
 static void load_config(void);
 
@@ -389,8 +398,10 @@ static void load_config(void)
 	struct keybind *old = keybinds;
 
 	lua_State *l = new_state(config_path, 1);
-	if (!l)
+	if (!l && lua)
 		return; /* keep the running config */
+	if (!l && !(l = new_state(fallback_config, 0)))
+		return;
 
 	free(old);
 	if (lua)
