@@ -1,5 +1,4 @@
 -- luwm config
--- reload: on save or super+shift+r. on error the previous config stays active.
 
 luwm.border = 3
 luwm.focus = "#9aa0bf"
@@ -29,5 +28,5 @@ luwm.key("XF86AudioRaiseVolume", luwm.spawn("amixer -q set Master 5%+ unmute"))
 luwm.key("XF86AudioLowerVolume", luwm.spawn("amixer -q set Master 5%-"))
 luwm.key("XF86AudioMute", luwm.spawn("amixer -q set Master toggle"))
 
--- your own keys, for example
+-- Custom keys
 -- luwm.key("super+w", luwm.spawn("firefox"))

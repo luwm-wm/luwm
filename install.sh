@@ -1,5 +1,5 @@
 #!/bin/sh
-# install luwm
+# Install luwm
 set -e
 
 S=sudo

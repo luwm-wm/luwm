@@ -10,7 +10,7 @@ luwm (low usage window manager) is a lightweight floating Wayland compositor bui
 curl -fsSL https://raw.githubusercontent.com/luwm-wm/luwm/master/install.sh | sh
 ```
 
-or by hand, after installing wayland, wayland-protocols, libinput, libxkbcommon, libdrm, pixman, fontconfig, freetype and zlib:
+or by hand, after installing wayland, wayland-protocols, libinput, libxkbcommon, libdrm, pixman, fontconfig, freetype, zlib and lua 5.4:
 
 ```sh
 git clone https://github.com/michaelforney/wld
@@ -29,13 +29,15 @@ run `startw` from a tty.
 
 | key                    | action                      |
 | ---------------------- | --------------------------- |
-| `super + return`       | terminal (`$TERMINAL`)      |
-| `super + d`            | launcher (`$MENU`)          |
+| `super + return`       | terminal                    |
+| `super + d`            | launcher                    |
 | `super + q`            | close window                |
 | `super + shift + q`    | quit luwm                   |
+| `super + shift + r`    | reload the config           |
 | `super + tab`          | raise the bottom window     |
 | `super + grave`        | lower the focused window    |
 | `super + f`            | toggle fullscreen           |
+| `super + space`        | tile or float the window    |
 | `super + 1-4`          | switch workspace            |
 | `super + shift + 1-4`  | send window to workspace    |
 | `super + left drag`    | move                        |
@@ -44,23 +46,35 @@ run `startw` from a tty.
 
 ## config
 
-`~/.config/luwm/env`:
+the config is `~/.config/luwm/config.lua`, created on first start. edits apply on save or with `super + shift + r`. if the file has an error, the previous config stays active.
 
-```
-LUWM_BORDER=3
-LUWM_FOCUS=3d6fa3
-LUWM_UNFOCUS=253e5b
-TERMINAL=foot
-MENU=dmenu_run
+```lua
+luwm.border = 3
+luwm.focus = "#9aa0bf"
+luwm.unfocus = "#2d303d"
+
+luwm.autostart("setwall")
+
+luwm.key("super+Return", luwm.spawn("foot"))
+luwm.key("super+w", luwm.spawn("firefox"))
+luwm.key("super+q", luwm.close)
+luwm.key("super+1", function() luwm.workspace(1) end)
 ```
 
-`~/.config/luwm/keys` runs on `super + x` with `x` (or `S-x` with shift):
-
-```sh
-case $1 in
-w) exec firefox ;;
-esac
-```
+| function                 | action                       |
+| ------------------------ | ---------------------------- |
+| `luwm.spawn(cmd)`        | a function that runs `cmd`   |
+| `luwm.run(cmd)`          | run `cmd` now                |
+| `luwm.autostart(cmd)`    | run `cmd` once, at startup   |
+| `luwm.close`             | close the focused window     |
+| `luwm.quit`              | quit luwm                    |
+| `luwm.reload`            | reload the config            |
+| `luwm.fullscreen`        | toggle fullscreen            |
+| `luwm.tile`              | tile or float the window     |
+| `luwm.raise`             | raise the bottom window      |
+| `luwm.lower`             | lower the focused window     |
+| `luwm.workspace(n)`      | switch to workspace `n`      |
+| `luwm.send(n)`           | send the window to `n`       |
 
 wallpaper and screenshots: `setwall image.png`, `snap shot.png`.
 
