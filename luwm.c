@@ -1,6 +1,8 @@
-/* luwm: tiny hmc wm */
+/* luwm: tiny hmc wm, configured in lua */
 #define _POSIX_C_SOURCE 200809L
 #include <signal.h>
+#include <stdio.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -16,32 +18,21 @@
 #include <wayland-server.h>
 #include <xkbcommon/xkbcommon.h>
 #include <hmc.h>
+#include <lua.h>
+#include <lauxlib.h>
+#include <lualib.h>
 #include "window.h"     /* hmc internals */
 #include "compositor.h" /* for restacking */
 
 typedef union { const char *s; int i; } A;
-typedef struct { unsigned m, k; void (*f)(A); A a; } K;
 typedef struct { struct hmc_screen *s; int ws; } S;
 typedef struct { struct hmc_window *w; S *s; int ws, fs, t, fl; struct hmc_rectangle g, f; } C;
 static void run(A), end(A), quit(A), show(A), mv(A), cyc(A), fs(A), tile(A);
-/* config */
 #define MOD HMC_MOD_LOGO
-#define SH HMC_MOD_SHIFT
-static unsigned BW = 3, BF = 0x3d6fa3, BU = 0x253e5b;
-#define W(k, n) {MOD, k, show, {.i = n}}, {MOD | SH, k, mv, {.i = n}}
-static const K keys[] = {
-	{MOD, XKB_KEY_Return, run, {.s = "eval exec ${TERMINAL:-foot}"}},
-	{MOD, XKB_KEY_d,      run, {.s = "eval exec ${MENU:-dmenu_run}"}},
-	{MOD, XKB_KEY_q,      end, {0}},
-	{MOD | SH, XKB_KEY_q, quit, {0}},
-	{MOD, XKB_KEY_Tab,    cyc, {.i = 1}},  /* bottom up */
-	{MOD, XKB_KEY_grave,  cyc, {.i = -1}}, /* top down */
-	{MOD, XKB_KEY_f,      fs,  {0}},
-	{MOD, XKB_KEY_space,  tile, {0}}, /* tile or float */
-	W(XKB_KEY_1, 0), W(XKB_KEY_2, 1), W(XKB_KEY_3, 2), W(XKB_KEY_4, 3),
-};
-#define N(a) (int)(sizeof a / sizeof *a)
-#define KS "abcdefghijklmnopqrstuvwxyz0123456789"
+#ifndef SHARE
+#define SHARE "/usr/share/luwm"
+#endif
+static unsigned BW = 3, BF = 0xff9aa0bf, BU = 0xff2d303d;
 #define IN(c) ((struct window *)(c)->w)
 #define L(c) (IN(c)->view->link)
 static struct wl_display *dpy;
@@ -119,7 +110,6 @@ static void arrange(S *s) {
 }
 static void back(C *c) { if (c) put(c, 0), arrange(c->s), focus(hv = top()); }
 
-static unsigned ev(const char *v, unsigned d, int b) { const char *s = getenv(v); return s && *s ? strtoul(s + (*s == '#'), 0, b) : d; }
 static void run(A a) { if (!fork()) setsid(), execl("/bin/sh", "sh", "-c", a.s, (char *)0), _exit(1); }
 static void end(A a) { if (fc) hmc_window_close(fc->w); }
 static void quit(A a) { wl_display_terminate(dpy); }
@@ -149,10 +139,7 @@ static void fs(A a) {
 	put(c, 1), arrange(c->s), focus(c);
 }
 static void tile(A a) { if (fc && !fc->fs) fc->fl ^= 1, put(fc, 1), arrange(scr), focus(fc); }
-static void key(void *d, uint32_t t, uint32_t v, uint32_t st) {
-	const K *k = d;
-	if (st == WL_KEYBOARD_KEY_STATE_PRESSED) k->f(k->a);
-}
+
 static void drag(void *d, uint32_t t, uint32_t b, uint32_t st) {
 	if (!st) {
 		if (dc) hmc_window_end_move(dc->w), hmc_window_end_resize(dc->w);
@@ -162,11 +149,6 @@ static void drag(void *d, uint32_t t, uint32_t b, uint32_t st) {
 		if (b == BTN_LEFT) hmc_window_begin_move(dc->w);
 		else hmc_window_begin_resize(dc->w, HMC_WINDOW_EDGE_AUTO);
 	} else dc = 0;
-}
-static void ub(void *d, uint32_t t, uint32_t v, uint32_t st) { /* user keys script */
-	char s[192], i = (intptr_t)d;
-	snprintf(s, sizeof s, "k=${LUWM_KEYS:-$HOME/.config/luwm/keys}; [ -f \"$k\" ] || k=/usr/share/luwm/keys; exec sh \"$k\" %s%c", i & 1 ? "S-" : "", KS[i / 2]);
-	if (st) run((A){.s = s});
 }
 static void flip(void *d, uint32_t t, uint32_t b, uint32_t st) { C *c; if (st && (c = under())) back(c); }
 static void gone(void *d) {
@@ -208,18 +190,289 @@ static void newwin(struct hmc_window *w) {
 }
 static const struct hmc_manager mgr = {.new_screen = newscr, .new_window = newwin};
 
+/*
+ * Lua config
+ *
+ * luwm runs ~/.config/luwm/config.lua at startup and on luwm.reload().
+ * On first start it copies the default from SHARE/config.lua.
+ * A broken config on reload keeps the old one running.
+ */
+
+struct keybind {
+	uint32_t mods;
+	xkb_keysym_t sym;
+	int func; /* registry ref to the Lua function */
+};
+
+/* hmc has no way to remove a binding, so each key combo is bound once and
+ * key_pressed looks up the function the current config gives it */
+struct bound {
+	uint32_t mods;
+	xkb_keysym_t sym;
+	struct bound *next;
+};
+
+static lua_State *lua;
+static struct keybind *keybinds;
+static int nkeybinds;
+static struct bound *bound;
+static int started; /* autostart only runs on the first load */
+static char config_path[512];
+
+static void load_config(void);
+
+/* actions */
+
+static int lua_close_window(lua_State *l) { end((A){0}); return 0; }
+static int lua_quit(lua_State *l) { quit((A){0}); return 0; }
+static int lua_fullscreen(lua_State *l) { fs((A){0}); return 0; }
+static int lua_tile(lua_State *l) { tile((A){0}); return 0; }
+static int lua_raise(lua_State *l) { cyc((A){.i = 1}); return 0; }
+static int lua_lower(lua_State *l) { cyc((A){.i = -1}); return 0; }
+
+static int lua_workspace(lua_State *l)
+{
+	show((A){.i = (int)luaL_checkinteger(l, 1) - 1});
+	return 0;
+}
+
+static int lua_send(lua_State *l)
+{
+	mv((A){.i = (int)luaL_checkinteger(l, 1) - 1});
+	return 0;
+}
+
+static int lua_run(lua_State *l)
+{
+	run((A){.s = luaL_checkstring(l, 1)});
+	return 0;
+}
+
+/* luwm.spawn("cmd") returns a function that runs cmd, for use in luwm.key */
+static int lua_spawned(lua_State *l)
+{
+	run((A){.s = lua_tostring(l, lua_upvalueindex(1))});
+	return 0;
+}
+
+static int lua_spawn(lua_State *l)
+{
+	luaL_checkstring(l, 1);
+	lua_pushvalue(l, 1);
+	lua_pushcclosure(l, lua_spawned, 1);
+	return 1;
+}
+
+static int lua_autostart(lua_State *l)
+{
+	const char *cmd = luaL_checkstring(l, 1);
+	if (!started)
+		run((A){.s = cmd});
+	return 0;
+}
+
+/* reloading closes the lua state, so wait until the key handler has returned */
+static void reload_idle(void *data) { load_config(); }
+
+static int lua_reload(lua_State *l)
+{
+	wl_event_loop_add_idle(wl_display_get_event_loop(dpy), reload_idle, NULL);
+	return 0;
+}
+
+/* luwm.key("super+shift+Return", function) */
+static int lua_key(lua_State *l)
+{
+	const char *combo = luaL_checkstring(l, 1);
+	luaL_checktype(l, 2, LUA_TFUNCTION);
+
+	char buf[64], *name = buf, *plus;
+	uint32_t mods = 0;
+	snprintf(buf, sizeof buf, "%s", combo);
+	while ((plus = strchr(name, '+'))) {
+		*plus = '\0';
+		if (!strcmp(name, "super")) mods |= HMC_MOD_LOGO;
+		else if (!strcmp(name, "shift")) mods |= HMC_MOD_SHIFT;
+		else if (!strcmp(name, "ctrl")) mods |= HMC_MOD_CTRL;
+		else if (!strcmp(name, "alt")) mods |= HMC_MOD_ALT;
+		else return luaL_error(l, "%s: unknown modifier '%s'", combo, name);
+		name = plus + 1;
+	}
+
+	xkb_keysym_t sym = xkb_keysym_from_name(name, XKB_KEYSYM_CASE_INSENSITIVE);
+	if (sym == XKB_KEY_NoSymbol)
+		return luaL_error(l, "%s: unknown key '%s'", combo, name);
+
+	struct keybind *k = realloc(keybinds, (nkeybinds + 1) * sizeof *k);
+	if (!k)
+		return luaL_error(l, "out of memory");
+	keybinds = k;
+	lua_pushvalue(l, 2);
+	keybinds[nkeybinds++] = (struct keybind){mods, sym, luaL_ref(l, LUA_REGISTRYINDEX)};
+	return 0;
+}
+
+static const luaL_Reg luwm_api[] = {
+	{"key", lua_key},
+	{"spawn", lua_spawn},
+	{"run", lua_run},
+	{"autostart", lua_autostart},
+	{"reload", lua_reload},
+	{"close", lua_close_window},
+	{"quit", lua_quit},
+	{"fullscreen", lua_fullscreen},
+	{"tile", lua_tile},
+	{"raise", lua_raise},
+	{"lower", lua_lower},
+	{"workspace", lua_workspace},
+	{"send", lua_send},
+	{NULL, NULL},
+};
+
+static void key_pressed(void *data, uint32_t time, uint32_t value, uint32_t state)
+{
+	struct bound *b = data;
+	struct keybind *k = NULL;
+	if (state != WL_KEYBOARD_KEY_STATE_PRESSED)
+		return;
+	for (int i = 0; i < nkeybinds; i++) /* the last one wins, like a table */
+		if (keybinds[i].mods == b->mods && keybinds[i].sym == b->sym)
+			k = &keybinds[i];
+	if (!k)
+		return; /* removed from the config */
+	lua_rawgeti(lua, LUA_REGISTRYINDEX, k->func);
+	if (lua_pcall(lua, 0, 0, 0)) {
+		fprintf(stderr, "luwm: %s\n", lua_tostring(lua, -1));
+		lua_pop(lua, 1);
+	}
+}
+
+/* "#9aa0bf" or "9aa0bf" from luwm.<field>, or fallback */
+static unsigned get_color(lua_State *l, const char *field, unsigned fallback)
+{
+	lua_getfield(l, -1, field);
+	const char *s = lua_tostring(l, -1);
+	if (s)
+		fallback = 0xff000000 | (unsigned)strtoul(s[0] == '#' ? s + 1 : s, NULL, 16);
+	lua_pop(l, 1);
+	return fallback;
+}
+
+/*
+ * run a config in a fresh state, collecting its keys in keybinds.
+ * on error return NULL and put the previous keybinds back.
+ */
+static lua_State *new_state(const char *chunk, int is_file)
+{
+	struct keybind *old = keybinds;
+	int nold = nkeybinds;
+	keybinds = NULL, nkeybinds = 0;
+
+	lua_State *l = luaL_newstate();
+	luaL_openlibs(l);
+	luaL_newlib(l, luwm_api);
+	lua_setglobal(l, "luwm");
+
+	int err = is_file ? luaL_dofile(l, chunk) : luaL_dostring(l, chunk);
+	if (err) {
+		fprintf(stderr, "luwm: %s\n", lua_tostring(l, -1));
+		lua_close(l);
+		free(keybinds);
+		keybinds = old, nkeybinds = nold;
+		return NULL;
+	}
+	return l;
+}
+
+static void load_config(void)
+{
+	struct keybind *old = keybinds;
+
+	lua_State *l = new_state(config_path, 1);
+	if (!l)
+		return; /* keep the running config */
+
+	free(old);
+	if (lua)
+		lua_close(lua);
+	lua = l;
+
+	lua_getglobal(lua, "luwm");
+	lua_getfield(lua, -1, "border");
+	if (lua_isinteger(lua, -1))
+		BW = (unsigned)lua_tointeger(lua, -1);
+	lua_pop(lua, 1);
+	BF = get_color(lua, "focus", BF);
+	BU = get_color(lua, "unfocus", BU);
+	lua_pop(lua, 1);
+
+	for (int i = 0; i < nkeybinds; i++) {
+		struct bound *b;
+		for (b = bound; b; b = b->next)
+			if (b->mods == keybinds[i].mods && b->sym == keybinds[i].sym)
+				break;
+		if (b || !(b = malloc(sizeof *b)))
+			continue;
+		*b = (struct bound){keybinds[i].mods, keybinds[i].sym, bound};
+		bound = b;
+		hmc_add_binding(HMC_BINDING_KEY, b->mods, b->sym, key_pressed, b);
+	}
+	if (!started)
+		for (int b = BTN_LEFT; b <= BTN_MIDDLE; b++)
+			hmc_add_binding(HMC_BINDING_BUTTON, MOD, b, b == BTN_MIDDLE ? flip : drag, NULL);
+
+	for (int i = 0; i < n; i++)
+		hmc_window_set_border(cl[i]->w, cl[i] == fc ? BF : BU, cl[i]->fs ? 0 : BW);
+	if (scr)
+		arrange(scr);
+	started = 1;
+}
+
+/* find config.lua, copying the default there if it does not exist */
+static void find_config(void)
+{
+	const char *xdg = getenv("XDG_CONFIG_HOME"), *home = getenv("HOME");
+	char dir[480];
+
+	if (xdg && *xdg)
+		snprintf(dir, sizeof dir, "%s/luwm", xdg);
+	else
+		snprintf(dir, sizeof dir, "%s/.config/luwm", home ? home : ".");
+	snprintf(config_path, sizeof config_path, "%s/config.lua", dir);
+	if (access(config_path, F_OK) == 0)
+		return;
+
+	/* mkdir -p */
+	for (char *p = dir + 1; *p; p++) {
+		if (*p == '/') {
+			*p = '\0';
+			mkdir(dir, 0755);
+			*p = '/';
+		}
+	}
+	mkdir(dir, 0755);
+
+	FILE *in = fopen(SHARE "/config.lua", "r");
+	FILE *out = in ? fopen(config_path, "w") : NULL;
+	char buf[4096];
+	size_t len;
+	if (out)
+		while ((len = fread(buf, 1, sizeof buf, in)) > 0)
+			fwrite(buf, 1, len, out);
+	if (!out || fclose(out))
+		fprintf(stderr, "luwm: could not create %s\n", config_path);
+	if (in)
+		fclose(in);
+}
+
 int main(void) {
 	const char *s;
 	signal(SIGCHLD, SIG_IGN);
 	if (!(dpy = wl_display_create()) || !(s = wl_display_add_socket_auto(dpy))) return 1;
 	setenv("WAYLAND_DISPLAY", s, 1);
 	if (!hmc_initialize(dpy, 0, &mgr)) return 1;
-	BW = ev("LUWM_BORDER", BW, 10), BF = ev("LUWM_FOCUS", BF, 16) | 0xff000000, BU = ev("LUWM_UNFOCUS", BU, 16) | 0xff000000;
-	for (int i = 0; i < N(keys); i++)
-		hmc_add_binding(HMC_BINDING_KEY, keys[i].m, keys[i].k, key, (void *)(keys + i));
-	for (int i = 0; i < 72; i++) /* after builtins */
-		hmc_add_binding(HMC_BINDING_KEY, i & 1 ? MOD | SH : MOD, KS[i / 2], ub, (void *)(intptr_t)i);
-	for (int b = BTN_LEFT; b <= BTN_MIDDLE; b++) hmc_add_binding(HMC_BINDING_BUTTON, MOD, b, b == BTN_MIDDLE ? flip : drag, 0);
+	find_config();
+	load_config();
 	wl_display_run(dpy);
 	hmc_finalize(), wl_display_destroy(dpy);
 }
